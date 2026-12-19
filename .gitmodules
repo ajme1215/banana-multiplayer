@@ -1,0 +1,6 @@
+[submodule "BananaLinux"]
+	path = BananaLinux
+	url = https://github.com/ajme1215/BananaLinux.git
+[submodule "pixelado-cores"]
+	path = pixelado-cores
+	url = https://github.com/ajme1215/pixelado-cores.git
