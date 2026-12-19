@@ -1,1 +1,10 @@
 dist/
+*.img
+*.img.gz
+*.swu
+*.tar
+*.tar.gz
+*.zip
+*.log
+*.bak
+*.tmp
