@@ -255,6 +255,28 @@ EOF
 #!/bin/sh
 printf 'iw %s\n' "\$*" >> "$MOCK_LOGS/iw.log"
 printf 'iw %s\n' "\$*" >> "$MOCK_LOGS/events.log"
+if [ "\${1:-}" = "dev" ] && [ "\${2:-}" = "wlan0" ] && [ "\${3:-}" = "scan" ]; then
+    printf 'iw %s\n' "\$*" >> "$MOCK_LOGS/iw_scan.log"
+    scnt=0
+    if [ -r "$CASE_DIR/iw_scan_count" ]; then
+        scnt=\$(cat "$CASE_DIR/iw_scan_count")
+    fi
+    scnt=\$((scnt + 1))
+    printf '%s\n' "\$scnt" > "$CASE_DIR/iw_scan_count"
+    if [ -r "$CASE_DIR/iw_scan_match_on" ]; then
+        match_on=\$(cat "$CASE_DIR/iw_scan_match_on")
+        if [ "\$scnt" -eq "\$match_on" ]; then
+            printf 'BSS 02:00:00:00:00:10(on wlan0)\n\tfreq: 5745\n\tSSID: BananaDS-MP\n'
+            exit 0
+        fi
+    fi
+    if [ -r "$CASE_DIR/iw_scan_output" ]; then
+        cat "$CASE_DIR/iw_scan_output"
+    fi
+    if [ -r "$CASE_DIR/iw_scan_rc" ]; then
+        exit "\$(cat "$CASE_DIR/iw_scan_rc")"
+    fi
+fi
 exit 0
 EOF
 
@@ -1633,6 +1655,285 @@ EOF
     printf 'Sub-check 10b ok: 10-wifi pre invoked mp-hotspot down (no_restore=1) for stray hostapd without state dir or false wifi-was-up\n'
 }
 
+# ------------------------------------------------------------------------------
+# Test 11: auto joins immediately when BananaDS-MP is visible on initial scan
+# ------------------------------------------------------------------------------
+test_auto_joins_immediately() {
+    setup_case "test11_auto_join_immediate"
+    printf '1\n' > "$CASE_DIR/iw_scan_match_on"
+    printf 'COMPLETED\n' > "$CASE_DIR/wpa_cli_state"
+    printf '5745\n' > "$CASE_DIR/wpa_cli_freq"
+    printf '10.42.0.23\n' > "$CASE_DIR/udhcpc_ip"
+
+    stdout_file="$CASE_DIR/auto.out"
+    stderr_file="$CASE_DIR/auto.err"
+
+    rc=0
+    sh "$PATCHED_RUN" auto 10 >"$stdout_file" 2>"$stderr_file" || rc=$?
+    [ "$rc" -eq 0 ] || fail "auto 10 failed with rc=$rc (stderr: $(cat "$stderr_file"))"
+
+    out_val=$(tr -d '\r\n' < "$stdout_file")
+    [ "$out_val" = "join 10.42.0.1" ] || fail "expected stdout 'join 10.42.0.1', got '$out_val'"
+    grep -Fxq 'PROGRESS:Looking for another handheld...' "$stderr_file" \
+        || fail "expected 'PROGRESS:Looking for another handheld...' on stderr (got: $(cat "$stderr_file"))"
+
+    [ ! -s "$MOCK_LOGS/hostapd.log" ] || fail "expected hostapd NOT to be invoked (got: $(cat "$MOCK_LOGS/hostapd.log"))"
+    wd_cnt=$(grep -c '^wifi down$' "$MOCK_LOGS/wifi.log" 2>/dev/null || true)
+    [ "$wd_cnt" -le 1 ] || fail "expected wifi down at most once, got $wd_cnt (log: $(cat "$MOCK_LOGS/wifi.log" 2>/dev/null || true))"
+    [ -s "$MOCK_LOGS/wpa_supplicant.log" ] || fail "expected wpa_supplicant to have run"
+    [ -s "$MOCK_LOGS/udhcpc.log" ] || fail "expected udhcpc to have run"
+
+    state="$MOCK_RUN/state"
+    [ -r "$state" ] || fail "missing $state"
+    assert_file_has_line "$state" "role=join"
+    assert_file_has_line "$state" "host_ip=10.42.0.1"
+
+    grep -q "enter cmd='auto 10'" "$MOCK_LOG_DIR/mp-hotspot.log" 2>/dev/null \
+        || fail "expected entry log for 'auto 10' in mp-hotspot.log (got: $(cat "$MOCK_LOG_DIR/mp-hotspot.log" 2>/dev/null || echo '<missing>'))"
+
+    grep -q 'iw dev wlan0 scan freq .*5745.*2437' "$MOCK_LOGS/iw_scan.log" 2>/dev/null \
+        || fail "expected iw scan using freqs 5745 and 2437 (got: $(cat "$MOCK_LOGS/iw_scan.log" 2>/dev/null || echo '<missing>'))"
+    scnt=$(cat "$CASE_DIR/iw_scan_count" 2>/dev/null || echo 0)
+    [ "$scnt" -eq 1 ] || fail "expected exactly 1 iw scan on immediate join, got $scnt"
+
+    kill_case_daemons
+    printf 'Sub-check 11 ok: auto joined immediately (join 10.42.0.1), single wifi down, no hostapd, freqs 5745 2437\n'
+}
+
+# ------------------------------------------------------------------------------
+# Test 12: auto becomes Host on 5 GHz Ch 149 (and 2.4 GHz fallback) when absent
+# ------------------------------------------------------------------------------
+test_auto_becomes_host_when_absent() {
+    # --- Sub-check 12a: 5 GHz Ch 149 host ---
+    setup_case "test12a_auto_host_5g"
+    printf '02:00:00:00:00:04\n' > "$MOCK_SYS/class/net/wlan0/address"
+    cat > "$CASE_DIR/iw_scan_output" <<'SCANEOF'
+BSS 02:00:00:00:00:20(on wlan0)
+	freq: 5745
+	SSID: BananaDS-MP-2
+BSS 02:00:00:00:00:21(on wlan0)
+	freq: 2437
+	SSID: HomeWiFi
+SCANEOF
+
+    stdout_file="$CASE_DIR/auto.out"
+    stderr_file="$CASE_DIR/auto.err"
+
+    rc=0
+    sh "$PATCHED_RUN" auto 10 >"$stdout_file" 2>"$stderr_file" || rc=$?
+    [ "$rc" -eq 0 ] || fail "auto 10 (host 5g) failed with rc=$rc (stderr: $(cat "$stderr_file"))"
+
+    out_val=$(tr -d '\r\n' < "$stdout_file")
+    [ "$out_val" = "host 10.42.0.1" ] || fail "expected stdout 'host 10.42.0.1', got '$out_val'"
+    grep -Fxq 'PROGRESS:Looking for another handheld...' "$stderr_file" \
+        || fail "expected 'PROGRESS:Looking for another handheld...' on stderr (got: $(cat "$stderr_file"))"
+    grep -Fxq 'PROGRESS:Starting wireless room...' "$stderr_file" \
+        || fail "expected 'PROGRESS:Starting wireless room...' on stderr (got: $(cat "$stderr_file"))"
+
+    conf="$MOCK_RUN/hostapd.conf"
+    [ -r "$conf" ] || fail "missing $conf"
+    assert_file_has_line "$conf" "hw_mode=a"
+    assert_file_has_line "$conf" "channel=149"
+    grep -q '^udhcpd -f -a 200 ' "$MOCK_LOGS/udhcpd.log" \
+        || fail "expected udhcpd started with -f -a 200 (got: $(cat "$MOCK_LOGS/udhcpd.log" 2>/dev/null || true))"
+
+    state="$MOCK_RUN/state"
+    assert_file_has_line "$state" "role=host"
+    assert_file_has_line "$state" "band=5g"
+    assert_file_has_line "$state" "channel=149"
+    assert_file_has_line "$state" "ip=10.42.0.1"
+
+    wd_cnt=$(grep -c '^wifi down$' "$MOCK_LOGS/wifi.log" 2>/dev/null || true)
+    [ "$wd_cnt" -eq 1 ] || fail "expected wifi down exactly once, got $wd_cnt (log: $(cat "$MOCK_LOGS/wifi.log" 2>/dev/null || true))"
+
+    scnt=$(cat "$CASE_DIR/iw_scan_count" 2>/dev/null || echo 0)
+    [ "$scnt" -eq 2 ] || fail "expected 2 iw scans (1 initial + 1 stagger for :04), got $scnt"
+    last_scan_line=$(grep -n '^iw dev wlan0 scan ' "$MOCK_LOGS/events.log" | tail -n 1 | cut -d: -f1)
+    first_hostapd_line=$(grep -n '^hostapd ' "$MOCK_LOGS/events.log" | head -n 1 | cut -d: -f1)
+    [ -n "$last_scan_line" ] && [ -n "$first_hostapd_line" ] && [ "$last_scan_line" -lt "$first_hostapd_line" ] \
+        || fail "expected all iw scans before hostapd (last_scan=$last_scan_line hostapd=$first_hostapd_line)"
+
+    pre_hostapd_window=$(sed -n "${last_scan_line},${first_hostapd_line}p" "$MOCK_LOGS/events.log")
+    printf '%s\n' "$pre_hostapd_window" | grep -Fxq 'ip link set wlan0 down' \
+        || fail "expected 'ip link set wlan0 down' between last scan and hostapd (window: $pre_hostapd_window)"
+    printf '%s\n' "$pre_hostapd_window" | grep -Fxq 'ip addr flush dev wlan0' \
+        || fail "expected 'ip addr flush dev wlan0' between last scan and hostapd (window: $pre_hostapd_window)"
+    if printf '%s\n' "$pre_hostapd_window" | grep -Eq '^ip (link set wlan0 up|addr (add|replace))'; then
+        fail "premature ip commands ran between last scan and AP-ENABLED: $pre_hostapd_window"
+    fi
+    kill_case_daemons
+    printf 'Sub-check 12a ok: auto became host on 5 GHz Ch 149 after initial+stagger scans, ignored BananaDS-MP-2\n'
+
+    # --- Sub-check 12b: 2.4 GHz Ch 6 fallback when 5 GHz fails ---
+    setup_case "test12b_auto_host_2g_fallback"
+    printf '02:00:00:00:00:04\n' > "$MOCK_SYS/class/net/wlan0/address"
+    printf 'fallback_5g\n' > "$CASE_DIR/hostapd_mode"
+
+    stdout_file="$CASE_DIR/auto.out"
+    stderr_file="$CASE_DIR/auto.err"
+
+    rc=0
+    sh "$PATCHED_RUN" auto 10 >"$stdout_file" 2>"$stderr_file" || rc=$?
+    [ "$rc" -eq 0 ] || fail "auto 10 (fallback 2g) failed with rc=$rc (stderr: $(cat "$stderr_file"))"
+
+    out_val=$(tr -d '\r\n' < "$stdout_file")
+    [ "$out_val" = "host 10.42.0.1" ] || fail "expected stdout 'host 10.42.0.1' on 2g fallback, got '$out_val'"
+    assert_file_has_line "$MOCK_RUN/state" "role=host"
+    assert_file_has_line "$MOCK_RUN/state" "band=2g"
+    assert_file_has_line "$MOCK_RUN/state" "channel=6"
+    assert_file_has_line "$MOCK_RUN/state" "ip=10.42.0.1"
+    assert_file_has_line "$MOCK_RUN/hostapd.conf" "hw_mode=g"
+    assert_file_has_line "$MOCK_RUN/hostapd.conf" "channel=6"
+    wd_cnt=$(grep -c '^wifi down$' "$MOCK_LOGS/wifi.log" 2>/dev/null || true)
+    [ "$wd_cnt" -eq 1 ] || fail "expected wifi down exactly once on 2g fallback, got $wd_cnt"
+
+    kill_case_daemons
+    printf 'Sub-check 12b ok: auto 2.4 GHz Ch 6 fallback succeeded (host 10.42.0.1, band=2g, channel=6)\n'
+}
+
+# ------------------------------------------------------------------------------
+# Test 13: auto joins if BananaDS-MP appears during the MAC stagger window
+# ------------------------------------------------------------------------------
+test_auto_joins_during_stagger() {
+    setup_case "test13_auto_join_stagger"
+    printf '02:00:00:00:00:02\n' > "$MOCK_SYS/class/net/wlan0/address"
+    printf '3\n' > "$CASE_DIR/iw_scan_match_on"
+    printf 'COMPLETED\n' > "$CASE_DIR/wpa_cli_state"
+    printf '5745\n' > "$CASE_DIR/wpa_cli_freq"
+    printf '10.42.0.24\n' > "$CASE_DIR/udhcpc_ip"
+
+    stdout_file="$CASE_DIR/auto.out"
+    stderr_file="$CASE_DIR/auto.err"
+
+    rc=0
+    sh "$PATCHED_RUN" auto 10 >"$stdout_file" 2>"$stderr_file" || rc=$?
+    [ "$rc" -eq 0 ] || fail "auto 10 (stagger join) failed with rc=$rc (stderr: $(cat "$stderr_file"))"
+
+    out_val=$(tr -d '\r\n' < "$stdout_file")
+    [ "$out_val" = "join 10.42.0.1" ] || fail "expected stdout 'join 10.42.0.1', got '$out_val'"
+    [ ! -s "$MOCK_LOGS/hostapd.log" ] || fail "expected hostapd NOT to be invoked (got: $(cat "$MOCK_LOGS/hostapd.log"))"
+
+    scnt=$(cat "$CASE_DIR/iw_scan_count" 2>/dev/null || echo 0)
+    [ "$scnt" -eq 3 ] || fail "expected exactly 3 iw scans (stopped immediately on scan #3), got $scnt"
+    assert_file_has_line "$MOCK_RUN/state" "role=join"
+    assert_file_has_line "$MOCK_RUN/state" "host_ip=10.42.0.1"
+
+    kill_case_daemons
+    printf 'Sub-check 13 ok: auto joined on scan #3 during stagger window without starting hostapd\n'
+}
+
+# ------------------------------------------------------------------------------
+# Test 14: Different MAC addresses produce deterministic different stagger windows
+# ------------------------------------------------------------------------------
+test_mac_stagger_determinism() {
+    setup_case "test14_mac_stagger"
+    # shellcheck source=/dev/null
+    . "$PATCHED_LIB"
+
+    for pair in \
+        "02:00:00:00:00:00:1" \
+        "02:00:00:00:00:01:2" \
+        "02:00:00:00:00:02:3" \
+        "02:00:00:00:00:03:4" \
+        "aa:bb:cc:dd:ee:56:3" \
+        "aa:bb:cc:dd:ee:63:4"; do
+        mac=${pair%:*}
+        want=${pair##*:}
+        printf '%s\n' "$mac" > "$MOCK_SYS/class/net/wlan0/address"
+        got1=$(mac_stagger_scans)
+        got2=$(mac_stagger_scans)
+        [ "$got1" = "$got2" ] || fail "mac_stagger_scans not deterministic for $mac: '$got1' vs '$got2'"
+        [ "$got1" -ge 1 ] && [ "$got1" -le 4 ] || fail "mac_stagger_scans out of 1..4 for $mac: '$got1'"
+        [ "$got1" = "$want" ] || fail "mac_stagger_scans($mac): expected $want, got '$got1'"
+    done
+
+    # Missing and malformed MAC fallback to 2.
+    rm -f "$MOCK_SYS/class/net/wlan0/address"
+    got=$(mac_stagger_scans)
+    [ "$got" = "2" ] || fail "missing MAC expected fallback 2, got '$got'"
+    for bad_mac in "" "not-a-mac" "ab" "02:00:00:00:00:ZZ" "02:00:00:00:00"; do
+        printf '%s\n' "$bad_mac" > "$MOCK_SYS/class/net/wlan0/address"
+        got=$(mac_stagger_scans)
+        [ "$got" = "2" ] || fail "malformed MAC '$bad_mac' expected fallback 2, got '$got'"
+    done
+    printf 'Sub-check 14a ok: mac_stagger_scans unit checks (00..03, 56, 63, missing/malformed fallback=2) verified\n'
+
+    # End-to-end: two different MACs produce different total iw scan counts before becoming host.
+    setup_case "test14b_mac_e2e_a"
+    printf '02:00:00:00:00:00\n' > "$MOCK_SYS/class/net/wlan0/address"
+    rc=0
+    sh "$PATCHED_RUN" auto 10 >"$CASE_DIR/auto.out" 2>"$CASE_DIR/auto.err" || rc=$?
+    [ "$rc" -eq 0 ] || fail "auto 10 (MAC :00) failed with rc=$rc (stderr: $(cat "$CASE_DIR/auto.err"))"
+    [ "$(tr -d '\r\n' < "$CASE_DIR/auto.out")" = "host 10.42.0.1" ] || fail "expected host 10.42.0.1 for MAC :00"
+    scnt_a=$(cat "$CASE_DIR/iw_scan_count" 2>/dev/null || echo 0)
+    kill_case_daemons
+
+    setup_case "test14c_mac_e2e_b"
+    printf '02:00:00:00:00:03\n' > "$MOCK_SYS/class/net/wlan0/address"
+    rc=0
+    sh "$PATCHED_RUN" auto 10 >"$CASE_DIR/auto.out" 2>"$CASE_DIR/auto.err" || rc=$?
+    [ "$rc" -eq 0 ] || fail "auto 10 (MAC :03) failed with rc=$rc (stderr: $(cat "$CASE_DIR/auto.err"))"
+    [ "$(tr -d '\r\n' < "$CASE_DIR/auto.out")" = "host 10.42.0.1" ] || fail "expected host 10.42.0.1 for MAC :03"
+    scnt_b=$(cat "$CASE_DIR/iw_scan_count" 2>/dev/null || echo 0)
+    kill_case_daemons
+
+    [ "$scnt_a" -eq 2 ] || fail "expected 2 scans for MAC :00 (1 initial + 1 stagger), got $scnt_a"
+    [ "$scnt_b" -eq 5 ] || fail "expected 5 scans for MAC :03 (1 initial + 4 stagger), got $scnt_b"
+    [ "$scnt_a" -ne "$scnt_b" ] || fail "expected distinct scan counts for MAC :00 and :03"
+    printf 'Sub-check 14b ok: end-to-end auto scan counts differ by MAC (:00 -> %s, :03 -> %s)\n' "$scnt_a" "$scnt_b"
+}
+
+# ------------------------------------------------------------------------------
+# Test 15: mp-hotspot cancel during auto scan/stagger exits 130 and restores Wi-Fi
+# ------------------------------------------------------------------------------
+test_auto_cancel_restores_wifi() {
+    setup_case "test15_auto_cancel"
+    printf '99999\n' > "$MOCK_RUN_BASE/wpa.pid"
+    printf '0.15\n' > "$CASE_DIR/real_sleep_sec"
+    printf '02:00:00:00:00:03\n' > "$MOCK_SYS/class/net/wlan0/address"
+
+    stdout_file="$CASE_DIR/auto.out"
+    stderr_file="$CASE_DIR/auto.err"
+
+    sh "$PATCHED_RUN" auto 30 >"$stdout_file" 2>"$stderr_file" &
+    op_pid=$!
+
+    waited=0
+    while [ "$waited" -lt 100 ]; do
+        if [ -f "$MOCK_RUN/op.pid" ] && [ -f "$MOCK_RUN/was_wifi" ] && [ -s "$MOCK_LOGS/iw_scan.log" ]; then
+            break
+        fi
+        kill -0 "$op_pid" 2>/dev/null || break
+        "$REAL_SLEEP" 0.05 2>/dev/null || "$REAL_SLEEP" 1
+        waited=$((waited + 1))
+    done
+
+    if [ ! -f "$MOCK_RUN/op.pid" ] || [ ! -f "$MOCK_RUN/was_wifi" ] || [ ! -s "$MOCK_LOGS/iw_scan.log" ]; then
+        kill_pid "$op_pid"
+        wait "$op_pid" 2>/dev/null || :
+        kill_case_daemons
+        fail "auto did not enter scan/stagger window (stderr: $(cat "$stderr_file" 2>/dev/null || true))"
+    fi
+
+    cancel_rc=0
+    sh "$PATCHED_RUN" cancel || cancel_rc=$?
+    [ "$cancel_rc" -eq 0 ] || fail "mp-hotspot cancel returned rc=$cancel_rc"
+
+    rc=0
+    wait "$op_pid" || rc=$?
+    [ "$rc" -eq 130 ] || fail "auto cancel expected rc=130, got rc=$rc (stderr: $(cat "$stderr_file"))"
+    [ ! -s "$MOCK_LOGS/hostapd.log" ] || fail "expected hostapd never started on auto cancel"
+    [ ! -d "$MOCK_RUN" ] || fail "expected $MOCK_RUN removed on auto cancel"
+    assert_file_has_line "$MOCK_LOGS/iw.log" "iw dev wlan0 set type managed"
+    wait_for_line "$MOCK_LOGS/wifi.log" "wifi up" 20 \
+        || fail "expected 'wifi up' restored on auto cancel (got: $(cat "$MOCK_LOGS/wifi.log" 2>/dev/null || echo '<missing>'))"
+    grep -q 'mp-hotspot: cancelled' "$stderr_file" \
+        || fail "expected 'mp-hotspot: cancelled' on stderr (got: $(cat "$stderr_file"))"
+
+    kill_case_daemons
+    printf 'Sub-check 15 ok: cancel during auto scan/stagger -> rc=130, no hostapd, managed + wifi up restored\n'
+}
+
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -1664,6 +1965,11 @@ run_test "7. failure and cancel traps auto-restore home Wi-Fi and managed mode" 
 run_test "8. join-up logs entry and failure paths to mp-hotspot.log" test_join_up_logs_entry_and_failures
 run_test "9. wifi stops active hotspot before launching wpa_supplicant" test_wifi_stops_active_hotspot
 run_test "10. sleep.d/10-wifi pre handles in-flight host-up (was_wifi) and stray hostapd" test_sleep_hook_pre_hotspot
+run_test "11. auto joins immediately when BananaDS-MP is visible on initial scan" test_auto_joins_immediately
+run_test "12. auto becomes Host on 5 GHz Ch 149 (and 2.4 GHz fallback) when absent" test_auto_becomes_host_when_absent
+run_test "13. auto joins if BananaDS-MP appears during the MAC stagger window" test_auto_joins_during_stagger
+run_test "14. Different MAC addresses produce deterministic different stagger windows" test_mac_stagger_determinism
+run_test "15. mp-hotspot cancel during auto scan/stagger exits 130 and restores Wi-Fi" test_auto_cancel_restores_wifi
 
 printf '\nSummary: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
