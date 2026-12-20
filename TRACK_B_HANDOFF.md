@@ -1,18 +1,18 @@
 # Track B Handoff — DS Multiplayer (`rgds-plus`)
 
-> **Build:** `banana-universal-0.7.0` (Phase 1 verified on both handhelds; Phase 2 5 GHz Car Hotspot + Wi-Fi lockup / silent-join fixes implemented with TDD, incrementally repacked & verified; ready for `.56` / `.63` live Car Hotspot re-test).
+> **Build:** `banana-universal-0.7.0` (Phase 1 USB-C & Phase 2 5 GHz Car Hotspot hardware-verified on `.56` / `.63`; Phase 3 Kid-Proof 2-Press DS Multiplayer — `mp-hotspot auto` + top-level `Wireless` / `Wired` in the DS `X` menu — implemented with TDD, incrementally repacked & verified; ready for `.56` / `.63` live test).
 
 ## 1. Current Artifacts (`dist/`, gitignored)
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `dist/banana-universal-0.7.0.update.tar` | 208,578,560 B | `1A48FCB8DCB5AF40ED2B5EA48460398E1C790D7E2C8889E59944A80E15E028FF` |
-| `dist/banana-universal.img.gz` | 207,443,852 B | `592DA424A25C2AEB65C875DDB63B5C196BC14E71812014975C859735F85D4C61` |
+| `dist/banana-universal-0.7.0.update.tar` | 208,588,800 B | `8B2F5F63E7D6ED4B4073BD9DEA597C0A8F35EDADCE943CD6D84F53989507DD7F` |
+| `dist/banana-universal.img.gz` | 207,449,731 B | `DD7333045693F6361D2771E70D712B153A56D89E87371E8B1EE034A9D09B25AC` |
 
 - **Squashfs (`unsquashfs -ll`):** PASS — all 4 symlinks `lrwxrwxrwx` (`etc/asound.conf`, `etc/machine-id`, `root/.ssh`, `usr/lib/libtheoradec.so.1`), `/root` `drwx------`, `mp-usb` / `mp-hotspot` / `run-nds-mp` / `wifi` / `10-wifi` `-rwxr-xr-x`, pure LF (`CR=0`), `sh -n` clean.
 - **Unit tests:**
   - `scripts/test-mp-usb.sh`: **4/4 PASS** (`sh` and `sh --posix`) covering `find_host_peer_if()`, `set_usb_role()` skip-on-match, `load_gadget()` `ep0out` retry, and `auto-up` cancel (`exit 130`).
-  - `scripts/test-mp-hotspot.sh`: **10/10 PASS** (`sh` and `sh --posix`) covering 5 GHz primary config + no premature IP before `AP-ENABLED`, automatic 2.4 GHz fallback, `chan_to_freq()` + dual-band `scan_freq`, `find_bin()` precedence, `cancel` (`exit 130`), idempotent `down` restoring `managed` mode + home Wi-Fi (`MP_HOTSPOT_NO_RESTORE=1`), failure/cancel/`SIGTERM` traps auto-restoring home Wi-Fi, `join-up` entry/failure logging, `wifi` stopping active/stray/in-flight hotspot before `wpa_supplicant` without holding `wifi.lock`, and `sleep.d/10-wifi pre` handling in-flight `was_wifi` + stray `hostapd`.
+  - `scripts/test-mp-hotspot.sh`: **15/15 PASS** (`sh` and `sh --posix`) covering Phase 2 (Tests 1–10: 5 GHz primary config + no premature IP before `AP-ENABLED`, 2.4 GHz fallback, `chan_to_freq()` + dual-band `scan_freq`, `find_bin()` precedence, `cancel` exit `130`, idempotent `down` + `MP_HOTSPOT_NO_RESTORE=1`, failure/cancel/`SIGTERM` traps, `join-up` logging, `wifi` lock-safe teardown, `sleep.d/10-wifi pre`) and Phase 3 (Tests 11–15: `auto` immediate join without `hostapd`/duplicate `wifi down`, `auto` absent -> 5 GHz Ch 149 & 2.4 GHz Ch 6 host, mid-stagger discovery join, deterministic MAC last-byte stagger `1..4`, and `cancel` during scan/stagger exiting `130` with home Wi-Fi restore).
 
 ---
 
@@ -62,4 +62,27 @@
   - Confirmed 5 GHz Ch 149 AP (`band=5g chan=149`, `10.42.0.1`) came up cleanly on `.63` with zero beacon errors.
   - Fixed Bug 1 (Wi-Fi lockup / `wpa_supplicant` segfault against `hostapd`): added immediate logging + `EXIT`/`INT`/`TERM`/`HUP` rollback traps + idempotent `down` (`down -> flush -> iw dev wlan0 set type managed -> up` + Wi-Fi restore) + `stop_active_op()` in `mp-hotspot`, `clear_hotspot()` lock-safe guard in `wifi`, game-exit teardown in `run-nds-mp`, and exit/cancel/back teardown in `settings_mp.cpp`.
   - Fixed Bug 2 (silent join failure on `.56`): immediate entry + failure logging in `mp-hotspot` (`host-up`, `join-up`, `down`, `cancel`), `find_bin` resolution + pre-up `managed` reset in `join-up`, live IP requirement in `status`, and diagnostic logging + error surfacing in `settings_mp.cpp`.
-- **Pending hardware re-test:** Flash `dist/banana-universal-0.7.0.update.tar` (`1A48FCB8...`) onto `.56` and `.63` and verify 5 GHz Car Hotspot Host/Join (Multi-Card + DLP), game-exit & Back/Hold-B Wi-Fi auto-recovery, and lid sleep/wake recovery.
+- **Phase 2 hardware verification (`1A48FCB8...`):** PASS on `.56` and `.63` — 5 GHz Car Hotspot Host/Join, Wi-Fi auto-recovery, and teardown verified on both handhelds.
+
+---
+
+## 5. Phase 3 Status (Kid-Proof 2-Press DS Multiplayer — Ready for Hardware Test)
+
+- **Implemented & committed on `nds-multiplayer` (`5ce06b64`, `159a07e7`):**
+  1. `BananaLinux/system/rootfs/usr/libexec/banana/mp-hotspot`:
+     - Added `auto [timeout_s]` subcommand (default 60 s) while keeping `available`, `host-up`, `join-up`, `down`, `cancel`, and `status` unchanged; extracted shared `build_scan_freqs()`, `do_host_ap()`, and `do_join_ap()` helpers so `auto` stops normal Wi-Fi once and never redundantly calls `wifi down`.
+     - Scan-first (`PROGRESS:Looking for another handheld...`, `iw dev wlan0 scan freq 5745 2437`, exact SSID match via `awk` `ENVIRON`) with deterministic MAC-derived anti-collision stagger (`mac_stagger_scans()`: `1..4` extra scans from `/sys/class/net/wlan0/address` last byte, spaced ~0.8 s via 4×0.2 s `$CANCEL_FILE` polls).
+     - Joins immediately if `BananaDS-MP` is found on initial scan or during stagger (`stdout: join 10.42.0.1`); otherwise emits `PROGRESS:Starting wireless room...`, starts 5 GHz Ch 149 AP (with 2.4 GHz Ch 6 fallback + `udhcpd`), and prints `host 10.42.0.1`.
+     - Supports `mp-hotspot cancel` cleanly across every phase (`exit 130` + home Wi-Fi restore).
+  2. `BananaLinux/ui/src/{settings.h,settings.cpp,settings_mp.cpp}`:
+     - DS per-game `X` ("This game") menu now puts **Wireless** (`Play (Auto)`) at row 0 and **Wired** (`Play (Auto)`) at row 1 (even when a game guide exists), keeps per-game emulator/shader/3D rows directly below, and moves the full legacy menu to **Advanced Multiplayer** at the bottom.
+     - Selecting **Wireless** launches `mp-hotspot auto 60` inside the kid-proof `MpWait` modal (`MODE_HOTSPOT_AUTO`: button-mash/touch lockout, live `PROGRESS:` streaming, 1 s Hold-B cancel calling `mp-hotspot cancel`, and instant-rematch fast path when `mp-hotspot status` already shows active `host`/`join`), parses `host` vs `join`, and launches `run-nds-mp` automatically.
+     - Selecting **Wired** launches the existing auto-role `mp-usb` waiting modal directly (zero submenu).
+     - Routed active `mpWaiting()` before page dispatch in `press`/`release`/`touch`/`renderPage`/`update`/`pageWake` so cancel/error returns cleanly to `This game` (`X` menu) with error text shown in the top-screen card; fixed pre-existing `helpCheck()` `PG[]` array bounds.
+     - Hidden Download Play rows (`MP_USB_DLP`, `MP_HOST_DLP`, `MP_JOIN_DLP`) in **Advanced Multiplayer** whenever DS BIOS files are missing (`!mpBiosMissing.empty()`).
+  3. `scripts/test-mp-hotspot.sh`: expanded to **15/15 PASS** (`sh` and `sh --posix`).
+- **Pending hardware check:** Flash `dist/banana-universal-0.7.0.update.tar` (`8B2F5F63...`) onto `.56` and `.63` and verify:
+  - 2-press **Wireless** (`X` -> `A`) sequential and simultaneous presses on both handhelds (confirming 5 GHz auto-role negotiation and measuring `iw scan` + `AP-ENABLED` latency in `/data/banana/logs/mp-hotspot.log` to confirm stagger prevents dual-host collisions).
+  - 2-press **Wired** (`X` -> `Down` -> `A`) with `OTG -> DC/USB`.
+  - 1 s Hold-B cancel during Wireless scan/stagger/host/join restoring home Wi-Fi and returning cleanly to `This game`.
+  - **Advanced Multiplayer** at the bottom of `X` hiding Download Play rows when `/data/bios` lacks BIOS files.
