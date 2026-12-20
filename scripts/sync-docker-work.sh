@@ -48,20 +48,17 @@ strip_crlf_tree() {
     local root="$1"
     local f tmp
     while IFS= read -r -d '' f; do
-        if LC_ALL=C grep -q $'\r' "$f" 2>/dev/null; then
-            if ! LC_ALL=C grep -q $'\0' "$f" 2>/dev/null; then
-                case "$(file -b --mime-encoding "$f" 2>/dev/null || true)" in
-                    *binary*) ;;
-                    *)
-                        tmp="${f}.lf.$$"
-                        tr -d '\r' < "$f" > "$tmp"
-                        chmod --reference="$f" "$tmp" 2>/dev/null || true
-                        mv -f "$tmp" "$f"
-                        ;;
-                esac
-            fi
-        fi
-    done < <(find "$root" -path '*/.git' -prune -o -type f -print0)
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        case "$(file -b --mime-encoding "$f" 2>/dev/null || true)" in
+            *binary*) ;;
+            *)
+                tmp="${f}.lf.$$"
+                tr -d '\r' < "$f" > "$tmp"
+                chmod --reference="$f" "$tmp" 2>/dev/null || true
+                mv -f "$tmp" "$f"
+                ;;
+        esac
+    done < <(LC_ALL=C grep -rlIZ --exclude-dir=.git $'\r' "$root" 2>/dev/null || true)
 }
 
 # Restore mode-120000 symlinks and mode-100755 executable bits for a git repo

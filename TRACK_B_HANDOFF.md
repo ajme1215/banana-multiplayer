@@ -1,150 +1,56 @@
-# Track B Handoff & Next-Step Guide
+# Track B Handoff — DS Multiplayer (`rgds-plus`)
 
-> **Status:** Track B Buildroot universal image (`make universal`, `slot b` update `banana-universal-0.7.0.update.tar`) **built, verified in `rootfs.squashfs`, and live-verified on two `rgds-plus` handhelds** — including passwordless SSH, all 4 mode-`120000` symlinks, `/root` `0700`, native `hostapd`/`iw`/`udhcpd`, `pixelado-core-bananads`, `g_ether`, and hitch-free direct USB-C Mario Kart DS multiplayer (~0.67 ms ping, 0% packet loss).
+> **Build:** `banana-universal-0.7.0` (Phase 1 complete, packed & verified; ready for `.56` / `.63` live test and Phase 2 Car Hotspot implementation).
 
----
-
-## 1. Built Artifacts (`dist/`, gitignored)
+## 1. Current Artifacts (`dist/`, gitignored)
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `dist/banana-universal.img.gz` | 207,426,383 B (~197.8 MB) | `A33C20E628C6CFF3A313EFC0745C00761B15444B97784CF0257026C912D8EFE8` |
-| `dist/banana-universal-0.7.0.update.tar` | 208,568,320 B (~198.9 MB) | `6F2DE61D87304AE3B96261748A8C434FA0E78A8691CC919B2E42D1683EF4DE7F` |
+| `dist/banana-universal-0.7.0.update.tar` | 208,568,320 B | `E3933FD39CFFF9C7325513EEE051E0CD5C0893D766F3049E5B1B4DFF709EDFA0` |
+| `dist/banana-universal.img.gz` | 207,435,364 B | `1574A807059FB5025E6B584E8CB6C9CF03D58BAC6F5956748A6A0BC7E51D42D9` |
 
-### Verified Image Contents (No `/data/banana/mp/` Bind-Mount Needed)
-- **Rootfs symlinks & permissions (verified directly in packed `rootfs.squashfs` via `unsquashfs -ll` and live on `rgds-plus`):**
-  - `/etc/asound.conf -> /run/banana/asound.conf`
-  - `/etc/machine-id -> /run/banana/machine-id`
-  - `/root` (`drwx------` / `0700`) and `/root/.ssh -> /run/banana/ssh` (passwordless SSH verified live)
-  - `/usr/lib/libtheoradec.so.1 -> libtheoradec.so.2`
-- **Rootfs binaries & scripts (all `0755`, pure LF):**
-  - `/usr/bin/pixelado-core-bananads` (5.10 MB; `libenet` 1.3.18 statically linked; `NEEDED`: `libdrm.so.2`, `libasound.so.2`, `libstdc++.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libc.so.6`)
-  - `/usr/bin/bananads` (4.76 MB — stock single-player untouched)
-  - `/usr/bin/banana-ui` (4.76 MB — compiled with Track A `ui/src/settings_mp.cpp`)
-  - `/usr/sbin/hostapd` (1.01 MB), `/usr/sbin/iw` (303 KB), `/usr/sbin/udhcpd -> ../../bin/busybox`
-  - `/usr/libexec/banana/run-nds-mp`, `/usr/libexec/banana/mp-hotspot`, `/usr/libexec/banana/mp-usb`
-- **BusyBox `1.37.0`:** `CONFIG_UDHCPD=y`, `CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY=y`, `CONFIG_FEATURE_UDHCPD_BASE_IP_ON_MAC=y`.
-- **Kernel `7.2.7-banana`:**
-  - `CONFIG_USB_GADGET=y`
-  - `CONFIG_USB_NET_CDCETHER=y` (Host side, built in)
-  - `CONFIG_USB_ETH=m` (`/lib/modules/7.2.7-banana/kernel/drivers/usb/gadget/legacy/g_ether.ko`)
-  - `CONFIG_USB_CONFIGFS=y`, `CONFIG_USB_CONFIGFS_ECM=y`, `CONFIG_USB_F_ECM=y` (built in via Kconfig select)
-  - `usb_f_ecm_subset.ko` present in `/lib/modules/7.2.7-banana/kernel/drivers/usb/gadget/function/`
-- **Compiled Device Trees (both bundled in image + update tar):**
-  - `rk3568-anbernic-rg-ds.dtb`: `otg-port` (`&usb2phy0_otg`) has `phy-supply = <0xc4>;` (`&otg_switch`)
-  - `rk3568-anbernic-rg-ds-plus.dtb`: `otg-port` (`&usb2phy0_otg`) has `phy-supply = <0xcd>;` (`&otg_switch`)
+- **Squashfs (`unsquashfs -ll`):** PASS — all 4 symlinks `lrwxrwxrwx` (`etc/asound.conf`, `etc/machine-id`, `root/.ssh`, `usr/lib/libtheoradec.so.1`), `/root` `drwx------`, `mp-usb` / `mp-hotspot` / `run-nds-mp` `-rwxr-xr-x`, pure LF, `sh -n` clean.
+- **Unit tests (`scripts/test-mp-usb.sh`):** **4/4 PASS** (`sh` and `sh --posix`) covering `find_host_peer_if()`, `set_usb_role()` skip-on-match, `load_gadget()` `ep0out` retry, and `auto-up` cancel (`exit 130`).
 
 ---
 
-## 2. Live-Verified `rgds-plus` Hardware Milestone & USB Port Map
+## 2. Verified Hardware & Buildroot Facts (`rgds-plus`)
 
-Both `rgds-plus` handhelds were updated to the native Track B `slot b` image (`banana-universal-0.7.0.update.tar`, SHA-256 `6F2DE61D87304AE3B96261748A8C434FA0E78A8691CC919B2E42D1683EF4DE7F`) and verified end-to-end:
-- Passwordless SSH, all 4 mode-`120000` symlinks, `/root` `0700`, native `hostapd`/`iw`/`udhcpd`, `pixelado-core-bananads`, and `g_ether` all verified live with zero `/data/banana/mp/` bind-mounts.
-- Direct USB-C to USB-C data cable (`OTG` → `DC/USB`) verified live at **~0.67 ms ping (0% loss)** with hitch-free Mario Kart DS gameplay.
-
-### Verified `rgds-plus` USB Hardware Map
-
-| Port Label | Color Convention | Controller / Driver | Role & Power |
-|---|---|---|---|
-| **`OTG`** | **Green** (Host) | `fd800000.usb` (`ehci-platform`) | Always-on USB 2.0 Host (`otg_switch` outputs **4.7V** continuously) |
-| **`DC/USB`** | **Blue** (Guest) | `fcc00000.usb` (`dwc3-gadget`) | USB Device (`g_ether` gadget) |
-
-> **Hardware Safety Warning:** **NEVER connect `OTG` → `OTG`** (Green → Green). Both `OTG` ports output 4.7V continuously via `otg_switch` and back-feeding VBUS between two hosts risks hardware damage. Always connect **Green (`OTG` / Host) → Blue (`DC/USB` / Guest)**.
+- **USB port map:**
+  - `OTG` (**Green**, Host) = `fd800000.usb` (`ehci-platform`, always-on USB 2.0 Host, 5V VBUS).
+  - `DC/USB` (**Blue**, Guest/Charge) = `fcc00000.usb` (`dwc3-gadget`, `g_ether` Device).
+  - Never connect `OTG -> OTG`. Direct C-to-C `OTG -> DC/USB` verified at ~0.67 ms ping, 0% loss.
+- **Hot-plug charging fix:** Removed `phy-supply = <&otg_switch>;` from `&usb2phy0_otg` in `BananaLinux/buildroot/board/rgds/dts/rk3568-anbernic-rg-ds{,-plus}.dts` (restores 0V idle VBUS & hot-plug charging while keeping `OTG` 5V intact; verified via `dtc` on extracted update-tar DTBs).
+- **Docker / Buildroot (`banana-buildroot:trixie`, volume `banana-br-work` at `/work`):**
+  - `scripts/sync-docker-work.sh` LF-normalization bug fixed (`grep -rlIZ` + `file --mime-encoding`); run `.\scripts\docker-build.ps1 -Sync -SkipBuild` in `pwsh` before incremental builds.
+  - **DTS rebuild gotcha:** `BANANA_LINUX_RGDS_DRIVERS` (`buildroot/external.mk`) copies `dts/*.dts` and applies `dts-patches/*.patch` during `LINUX_POST_PATCH_HOOKS`, so DTB-only rebuilds must refresh `/work/output/universal/build/linux-custom/arch/arm64/boot/dts/rockchip/` + apply `dts-patches/*.patch` before running `linux-rebuild-universal universal`.
+  - **Incremental UI/script rebuild:** `make -C /work/src/BananaLinux BUILDROOT_DIR=/work/.buildroot OUT=/work/output PIXELADO_CORES_DIR=/work/src/pixelado-cores banana-ui-rebuild-universal universal`.
+  - **Isolation rule:** Never let subagents touch Docker, `banana-br-work`, or `scripts/docker-build.ps1`.
 
 ---
 
-## 3. Exact Changes Across All 3 Repos
+## 3. Phase 1 Status (Complete — Pending Live Two-Way Check)
 
-### `BananaLinux` (branch `nds-multiplayer`)
-**Track B — Buildroot / Kernel / DTS:**
-- `buildroot/configs/banana_rgds_defconfig`
-- `buildroot/configs/banana_rgds_plus_defconfig`
-- `buildroot/configs/banana_universal_defconfig`
-  - Enabled `BR2_PACKAGE_PIXELADO_CORE_BANANADS=y`, `BR2_PACKAGE_HOSTAPD=y`, `BR2_PACKAGE_HOSTAPD_DRIVER_NL80211=y`, `BR2_PACKAGE_IW=y`.
-- `buildroot/Config.in`
-  - Sourced external packages `pixelado-core-bananads` and `libenet`.
-- `buildroot/board/rgds/busybox.fragment`
-  - Enabled `CONFIG_UDHCPD=y`, `CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY=y`, `CONFIG_FEATURE_UDHCPD_BASE_IP_ON_MAC=y`.
-- `buildroot/board/rgds/linux-banana-otg.fragment`
-  - Enabled `CONFIG_USB_ETH=m`, `CONFIG_USB_CONFIGFS=y`, `CONFIG_USB_CONFIGFS_ECM=y`, `CONFIG_USB_F_ECM=m` (replacing `# CONFIG_USB_CONFIGFS is not set`).
-- `buildroot/board/rgds/dts/rk3568-anbernic-rg-ds.dts`
-- `buildroot/board/rgds/dts/rk3568-anbernic-rg-ds-plus.dts`
-  - Added `phy-supply = <&otg_switch>;` inside `&usb2phy0_otg`.
-- `buildroot/board/rgds/post-build.sh`
-  - Added `if [ -f "$T/usr/libexec/banana/$s" ]; then chmod 0755 ...; fi` loop for `run-nds-mp`, `mp-hotspot`, `mp-usb` (passes `post-build-test.sh` and `shellcheck -s dash`).
-- `buildroot/package/libretro-tic80/libretro-tic80.mk`
-  - Added `-DCMAKE_C_FLAGS="$(TARGET_CFLAGS) -Wno-error=incompatible-pointer-types"` to fix an upstream GCC 14 build failure in `vendor/zip/src/zip.c:211` (`lstat` vs `struct stat64 *`).
-- `buildroot/package/libenet/{Config.in,libenet.mk}` — static staging build of `lsalzman/enet` `v1.3.18` (`LIBENET_INSTALL_STAGING=YES`, `LIBENET_INSTALL_TARGET=NO`).
-- `buildroot/package/pixelado-core-bananads/{Config.in,pixelado-core-bananads.mk}` — builds `SuperDrastic` + `melonDS` applying all 3 patch layers from `$(PIXELADO_CORES_DIR)/cores/nds/bananads/patches/` (`bananads/0001..0009` → upstream `melonds` → `melonds/0001..0015`) with `-DBANANADS_LAN=ON`, installing `/usr/bin/pixelado-core-bananads`.
-
-**Track A — UI & Rootfs Scripts:**
-- `ui/src/settings.h`, `ui/src/settings.cpp`, `ui/src/settings_mp.cpp`
-- `system/rootfs/usr/libexec/banana/run-nds-mp`
-- `system/rootfs/usr/libexec/banana/mp-hotspot`
-- `system/rootfs/usr/libexec/banana/mp-usb`
-
-### `pixelado-cores` (branch `main`)
-- `cores/nds/bananads/patches/bananads/0009-Hardening-FF-lockout-menu-sync-and-wait-overlay.patch`
-- `cores/nds/bananads/patches/melonds/0015-LAN-hardening-ENet-timeouts-host-hold-wait-and-host-gone.patch`
-
-### Root `banana-multiplayer` (branch `master`)
-- Docs: `MP_HARDENING_PLAN.md`, `TRACK_B_BRIEF.md`, `TRACK_B_HANDOFF.md`.
-- Docker sync/build helpers: `scripts/sync-docker-work.sh`, `scripts/docker-build.ps1`.
-- Updated submodule pointers for `BananaLinux` and `pixelado-cores`.
+- **Implemented:**
+  - `BananaLinux/system/rootfs/usr/libexec/banana/mp-usb`: split `find_host_peer_if()` (`cdc_ether`/`cdc_ncm`/`rndis_host`) vs `find_gadget_if()`; `auto-up [timeout]` + `cancel` (`exit 130`); `host-up` preserves `fcc00000.usb` for charging; `set_usb_role()` skips write if already matching (fixes DWC3 `failed to enable ep0out` race) + `sleep 0.5` only on change; `unload_gadget()` `sleep 0.25`; `load_gadget()` `dmesg` `ep0out` count check + up to 2 retries.
+  - `BananaLinux/system/rootfs/usr/libexec/banana/run-nds-mp`: `EXIT`/`INT`/`TERM`/`HUP` trap runs `mp-usb down`; prefers `/usr/bin/pixelado-core-bananads` and `/usr/libexec/banana/mp-usb` over `/data/banana/mp/`.
+  - `BananaLinux/ui/src/{settings_mp.cpp,settings.h,settings.cpp,main.cpp}`: single-button **USB Cable** launch, detached async `mp-usb auto-up 60`, dual-screen waiting modal (spinner, 6 s cable hint, role-detected launch banner, strict button/touch mash lockout, 1 s continuous Hold-B cancel), and `/usr/libexec/banana/` priority over `/data/banana/mp/`.
+- **Pending hardware check:** Flash `dist/banana-universal-0.7.0.update.tar` onto `.56` and `.63` and verify two-way `OTG <-> DC/USB` connection.
 
 ---
 
-## 4. Fast Incremental Rebuilds (Cached Docker Buildroot Environment)
+## 4. Phase 2 Ready-to-Execute Plan (5 GHz Car Hotspot + Async Modal)
 
-Everything from the full 55-minute Buildroot build is persisted on native Linux ext4 inside Docker:
-- **Docker image:** `banana-buildroot:trixie` (Debian Trixie + all Buildroot host tools + `shellcheck` + `lz4` + non-root `builder` user).
-- **Docker volume:** `banana-br-work` mounted at `/work`:
-  - `/work/.buildroot` — Buildroot `2026.02.3`
-  - `/work/dl` — all downloaded tarballs/git mirrors
-  - `/work/ccache` — compiler cache
-  - `/work/output/universal` — full built universal tree
-  - `/work/src/BananaLinux` and `/work/src/pixelado-cores` — pure-LF Linux copies with POSIX permissions & real symlinks
-
-### Critical Windows CRLF & Symlink Rule
-Git on Windows (`core.autocrlf=true`, `core.symlinks=false`) checks out `BananaLinux/system/rootfs/*` scripts and `pixelado-cores` patches with **CRLF** and flattens Git mode-`120000` symlinks into plain text files (`system/rootfs/etc/asound.conf`, `etc/machine-id`, `root/.ssh`, `usr/lib/libtheoradec.so.1`). Never mount the Windows checkout directly as `BR2_EXTERNAL` or `BR2_ROOTFS_OVERLAY`—use `scripts/docker-build.ps1` (which runs `scripts/sync-docker-work.sh` inside `banana-buildroot:trixie`) to sync into `/work/src/...` with LF normalization, automatic mode-`120000` symlink + mode-`100755` executable restoration, and `unsquashfs` verification:
-```powershell
-.\scripts\docker-build.ps1 -Sync -Target universal -RestageDist
-```
-
-### Quick Package Rebuild Recipes (Minutes, Not Hours)
-1. **After editing `banana-ui` (`ui/src/*`):**
-   Sync into `/work/src/BananaLinux` (or run `sync-docker-work.sh --sync`), then run inside `banana-buildroot:trixie` as `builder`:
-   ```sh
-   make -C /work/src/BananaLinux BUILDROOT_DIR=/work/.buildroot OUT=/work/output PIXELADO_CORES_DIR=/work/src/pixelado-cores banana-ui-rebuild-universal universal
-   ```
-2. **After editing rootfs scripts (`run-nds-mp`, `mp-hotspot`, `mp-usb`):**
-   Run `.\scripts\docker-build.ps1 -Sync -Target universal -RestageDist` (Buildroot re-syncs the overlay and regenerates `rootfs.squashfs` + image + `.update.tar` in ~25–60s).
-3. **After editing kernel config or DTS (`linux-banana-otg.fragment`, `rk3568-anbernic-rg-ds*.dts`):**
-   Sync into `/work/src/BananaLinux`, then run:
-   ```sh
-   make -C /work/src/BananaLinux BUILDROOT_DIR=/work/.buildroot OUT=/work/output PIXELADO_CORES_DIR=/work/src/pixelado-cores linux-reconfigure-universal universal
-   ```
-4. **After editing `pixelado-cores` patches:**
-   Sync into `/work/src/pixelado-cores`, then run:
-   ```sh
-   make -C /work/src/BananaLinux BUILDROOT_DIR=/work/.buildroot OUT=/work/output PIXELADO_CORES_DIR=/work/src/pixelado-cores pixelado-core-bananads-dirclean-universal universal
-   ```
-
----
-
-## 5. Next Up
-
-### Phase 1 — Foolproof Auto-USB + Track C Waiting Modal
-- **`mp-usb auto-up`:**
-  - Eliminate manual Host/Guest selection by auto-detecting cable role from the plugged port.
-  - Never flip `fcc00000.usb` (`DC/USB`) to host mode when using the dedicated `OTG` (`fd800000.usb`) host port.
-  - Fix local `usb0` (`g_ether` gadget) vs peer `cdc_ether` interface detection so both sides converge cleanly regardless of plug-in order.
-- **Track C Waiting Modal in `banana-ui`:**
-  - Show a modal connecting/waiting overlay with a spinner, status text, **Hold-B to cancel**, and face-button mash lockout while `mp-usb` / `mp-hotspot` establishes the link.
-
-### Phase 2 — Wireless Car Hotspot Tuning & Kid-Proof Flow
-- **Diagnose & fix wireless Car Hotspot hitching:**
-  - Verify/enforce `iw dev wlan0 set power_save off` on both Host and Guest.
-  - Tune `hostapd` WMM / DTIM / beacon parameters for low-jitter DS LAN frames.
-  - Suppress background `wpa_supplicant` / UI Wi-Fi scans while an active Car Hotspot session is running.
-- **Simpler kid-proof wireless flow:** Streamline Car Hotspot Host/Join UX to match the zero-friction auto-USB experience.
+- **Verified live on `.56` (no Buildroot config, kernel, or modprobe edits needed):**
+  - `rtw88_8821cs` already boots with `rtw88_core` `disable_lps_deep=Y` (`/etc/modprobe.d/rtw88.conf` already present).
+  - `BR2_PACKAGE_WIRELESS_REGDB=y` already enabled, `/lib/firmware/regulatory.db` present, `iw reg get` = `country US: DFS-FCC`.
+  - 5 GHz non-DFS ch 36–48 (23 dBm) & ch 149–165 (30 dBm) unlocked with no `(no IR)`, HT20/40 + VHT supported.
+- **Exact files to edit next:**
+  1. `BananaLinux/system/rootfs/usr/libexec/banana/mp-hotspot`:
+     - Prefer `/usr/sbin` before `/data/banana/mp/bin` in `find_bin()`.
+     - Default 5 GHz AP (`hw_mode=a`, `country_code=US`, `channel=149` [5745 MHz] or `36` [5180 MHz], `ieee80211d=1`, `ieee80211n=1`, `ieee80211ac=1`, `vht_oper_chwidth=0`, `wmm_enabled=1`, `uapsd_advertisement_enabled=0`, `beacon_int=100`, `dtim_period=1`, `disassoc_low_ack=0`, `ap_max_inactivity=300`) with automatic fallback to 2.4 GHz ch 6 (`2437 MHz`).
+     - Fix `Failed to set beacon parameters` / `INTERFACE-DISABLED`: remove premature `ip link set wlan0 up` + `ip addr add` before `hostapd` (keep `wlan0` down/flushed until `AP-ENABLED`); moving to 5 GHz `hw_mode=a` also avoids 2.4 GHz ERP/HT-protection beacon churn on STA disconnect.
+     - Fix `join-up` frequency list: replace `2407 + AP_CHAN * 5` with dual-band `scan_freq=5745 2437` (or `5180 2437`), add `country=US`, `disable_scan_offload=1`, `bgscan=""`, enforce `iw dev wlan0 set power_save off` pre/post assoc, add `cancel` + configurable timeout + `PROGRESS:` stderr lines.
+  2. `BananaLinux/ui/src/{settings.h,settings_mp.cpp}`:
+     - Generalize `MpUsbWait` -> `MpWait` (`MODE_USB`, `MODE_HOTSPOT_HOST`, `MODE_HOTSPOT_JOIN`), replace synchronous `popen()` in `launchHost`/`launchJoin` with async waiting modal + `PROGRESS:` status updates + 1 s Hold-B cancel + mash lockout + instant-rematch fast path.
+  3. *(Optional)* `BananaLinux/system/rootfs/etc/banana/sleep.d/10-wifi`: stop active `mp-hotspot` daemons in `pre` before unloading `rtw88_8821cs`.
